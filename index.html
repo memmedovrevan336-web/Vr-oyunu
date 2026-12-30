@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>VR Sükan</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+html,body{height:100%;overflow:hidden;background:#12343b;color:#fff;font:16px system-ui,sans-serif;touch-action:none}
+.s{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;text-align:center}
+[hidden]{display:none!important}
+button,input{font:700 18px system-ui;border:0;border-radius:12px;padding:14px 22px}
+button{background:#ffc43d;color:#12343b}
+input{width:220px;text-align:center}
+canvas#c{position:fixed;inset:0}
+#code{font-size:28px;font-weight:800}
+.hud{position:fixed;left:50%;transform:translateX(-50%);top:6px;font-size:13px;background:#0008;padding:4px 10px;border-radius:8px;white-space:nowrap}
+#pad{flex-direction:row;justify-content:space-between;padding:12px env(safe-area-inset-right) 12px env(safe-area-inset-left)}
+.pedal{width:30%;height:100%;font-size:30px;touch-action:none}
+#brake{background:#e5534b;color:#fff}#gas{background:#3fbf7f}
+.pedal.on{filter:brightness(.6)}
+#wheel{width:110px;height:110px;border:14px solid #fff;border-radius:50%;background:linear-gradient(#0000 44%,#fff 44% 56%,#0000 56%)}
+</style>
+</head>
+<body>
+<div class="s" id="menu">
+  <h1>VR Sükan</h1>
+  <button id="vr">Bu telefon VR ekrandır</button>
+  <p>və ya sükan telefonunda VR kodunu yaz</p>
+  <input id="in" inputmode="numeric" maxlength="4" placeholder="4 rəqəm">
+  <button id="ctl">Bu telefon sükandır</button>
+</div>
+<div class="s" id="pad" hidden>
+  <button class="pedal" id="brake">Əyləc</button>
+  <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
+    <div id="st">Qoşulur…</div><div id="wheel"></div>
+    <button id="zero">Sükanı mərkəzlə</button>
+  </div>
+  <button class="pedal" id="gas">Qaz</button>
+</div>
+<div class="hud" id="hud" hidden><span id="code"></span> <span id="msg"></span></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), PRE='vrsukan-az-';
+const input={steer:0,gas:0,brake:0};
+
+async function prepare(){
+  for(const E of [window.DeviceOrientationEvent,window.DeviceMotionEvent])
+    if(E&&E.requestPermission){try{await E.requestPermission()}catch(e){}}
+  try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch(e){}
+  try{await navigator.wakeLock.request('screen')}catch(e){}
+}
+
+/* ---------- sükan telefonu ---------- */
+$('ctl').onclick=async()=>{
+  const code=$('in').value.trim();
+  if(code.length!==4)return alert('VR ekrandakı 4 rəqəmi yaz');
+  await prepare();
+  $('menu').hidden=true;$('pad').hidden=false;
+  let conn,raw=0,mid=0;
+  const peer=new Peer();
+  const join=()=>{
+    conn=peer.connect(PRE+code,{reliable:false});
+    conn.on('open',()=>$('st').textContent='Qoşuldu');
+    conn.on('close',()=>{$('st').textContent='Bağlantı kəsildi, yenidən…';setTimeout(join,1500)});
+  };
+  peer.on('open',join);
+  peer.on('error',()=>{$('st').textContent='Tapılmadı, yenidən…';setTimeout(join,2000)});
+  addEventListener('devicemotion',e=>{
+    const g=e.accelerationIncludingGravity;
+    if(!g||g.x===null)return;
+    raw=Math.atan2(g.y*(Math.sign(g.x)||1),Math.abs(g.x));
+  });
+  $('zero').onclick=()=>mid=raw;
+  for(const k of ['gas','brake']){
+    const b=$(k),set=v=>e=>{e.preventDefault();input[k]=v;b.classList.toggle('on',!!v)};
+    b.onpointerdown=set(1);b.onpointerup=b.onpointercancel=b.onlostpointercapture=set(0);
+  }
+  setInterval(()=>{
+    const a=raw-mid;
+    input.steer=Math.max(-1,Math.min(1,a/0.8));
+    $('wheel').style.transform=`rotate(${a}rad)`;
+    if(conn&&conn.open)conn.send(input);
+  },33);
+};
+
+/* ---------- VR telefonu ---------- */
+$('vr').onclick=async()=>{
+  await prepare();
+  $('menu').hidden=true;$('hud').hidden=false;
+  const code=String(1000+Math.floor(Math.random()*9000));
+  $('code').textContent='Kod: '+code;
+  const peer=new Peer(PRE+code);
+  peer.on('connection',c=>{
+    c.on('open',()=>{$('msg').textContent='sükan qoşuldu';$('code').textContent=''});
+    c.on('data',d=>Object.assign(input,d));
+    c.on('close',()=>{input.gas=input.brake=input.steer=0;$('msg').textContent='sükan ayrıldı';$('code').textContent='Kod: '+code});
+  });
+  peer.on('error',()=>$('msg').textContent='Bağlantı xətası, səhifəni yenilə');
+  game();
+};
+
+function game(){
+  const T=THREE, R=new T.WebGLRenderer({antialias:true});
+  R.domElement.id='c';R.setPixelRatio(Math.min(devicePixelRatio,1.5));
+  document.body.prepend(R.domElement);
+  const scene=new T.Scene();
+  scene.background=new T.Color(0x9fd3e8);scene.fog=new T.Fog(0x9fd3e8,60,230);
+  scene.add(new T.HemisphereLight(0xffffff,0x556655,1));
+  const mat=(c,o)=>new T.MeshStandardMaterial(Object.assign({color:c,roughness:.75,metalness:0},o));
+  const sun=new T.DirectionalLight(0xfff0d0,.9);sun.position.set(30,50,20);scene.add(sun);
+
+  /* PBR xəritələri kodla yaranır: rəng, normal, kobudluq */
+  function pbr(height,rx,ry,depth){
+    const N=256,hs=new Float32Array(N*N);
+    for(let y=0;y<N;y++)for(let x=0;x<N;x++)hs[y*N+x]=height(x,y);
+    const at=(x,y)=>hs[((y+N)%N)*N+((x+N)%N)];
+    const make=fn=>{
+      const c=document.createElement('canvas');c.width=c.height=N;
+      const g=c.getContext('2d'),im=g.createImageData(N,N);
+      for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=(y*N+x)*4;im.data.set(fn(x,y),i);im.data[i+3]=255}
+      g.putImageData(im,0,0);
+      const t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rx,ry);
+      t.anisotropy=R.capabilities.getMaxAnisotropy();return t;
+    };
+    return {
+      map:make((x,y)=>{const v=170+at(x,y)*85;return[v,v,v]}),
+      normalMap:make((x,y)=>{
+        const dx=(at(x-1,y)-at(x+1,y))*depth,dy=(at(x,y+1)-at(x,y-1))*depth,l=Math.hypot(dx,dy,1);
+        return[(dx/l+1)*127.5,(dy/l+1)*127.5,(1/l+1)*127.5]}),
+      roughnessMap:make((x,y)=>{const v=255-at(x,y)*70;return[v,v,v]})
+    };
+  }
+  const asphalt=pbr(()=>Math.random(),4,170,1.5);
+  const soil=pbr((x,y)=>.5+.3*Math.sin(x*.098)*Math.sin(y*.074)+Math.random()*.2,40,120,2);
+  const brick=pbr((x,y)=>{
+    const row=y/32|0;
+    return (y%32<3||(x+row%2*32)%64<3)?0:.75+Math.random()*.25},3,4,3);
+  const box=(w,h,d,c,x,y,z,p=scene)=>{const m=new T.Mesh(new T.BoxGeometry(w,h,d),mat(c));m.position.set(x,y,z);p.add(m);return m};
+
+  /* yol və binalar */
+  const world=new T.Group();scene.add(world);
+  Object.assign(box(200,.1,600,0x8aa67a,0,-.2,0,world).material,soil);
+  Object.assign(box(14,.1,600,0x565c63,0,-.1,0,world).material,asphalt);
+  const items=[],cols=[0xe8c39e,0xc9785d,0xf1e3c6,0x8fa9b8,0xd9a441];
+  for(let i=0;i<50;i++)items.push(box(.2,.02,3,0xffffff,0,-.02,-i*8,world));
+  /* prosedural şəhər: hər sahə uzaqda yenidən qurulur */
+  const cube=new T.BoxGeometry(1,1,1), ball=new T.IcosahedronGeometry(1,0);
+  const mats={}, m=c=>mats[c]||(mats[c]=mat(c,cols.includes(c)?brick:c===0x274b63?{roughness:.1,metalness:.6}:{}));
+  const pick=a=>a[Math.random()*a.length|0], rnd=(a,b)=>a+Math.random()*(b-a);
+  const part=(g,geo,c,w,h,d,x,y,z)=>{const o=new T.Mesh(geo,m(c));o.scale.set(w,h,d);o.position.set(x,y,z);g.add(o)};
+  function build(g,s){
+    g.clear();
+    const r=Math.random();
+    if(r<.7){
+      const w=rnd(5,9),h=rnd(4,20),d=rnd(5,9),x=s*(w/2+rnd(1,4));
+      part(g,cube,pick(cols),w,h,d,x,h/2,0);
+      part(g,cube,pick([0x7a3b2e,0x444c55,0xefe6d2]),w+.4,.5,d+.4,x,h+.25,0);
+      for(let y=2;y<h-1;y+=2.6)
+        part(g,cube,pick([0x274b63,0x274b63,0xffe29a]),.1,1.2,d*.75,x-s*w/2,y,0);
+    }else for(let i=0;i<3;i++){
+      const x=s*rnd(1,7),z=rnd(-4,4),k=rnd(.9,1.8);
+      part(g,cube,0x6b4a2f,.3,2,.3,x,1,z);
+      part(g,ball,pick([0x3f7d45,0x5c9a4a,0x2f6b4f]),k,k*1.2,k,x,2.5,z);
+    }
+    part(g,cube,0x2b2f33,.12,5,.12,s*.3,2.5,4.5);
+    part(g,cube,0xfff3b0,.9,.18,.3,-s*.1,5,4.5);
+  }
+  for(let i=0;i<40;i++)for(const s of [-1,1]){
+    const g=new T.Group();g.position.set(s*7.5,0,-i*10+10);
+    g.userData.redo=()=>build(g,s);
+    build(g,s);world.add(g);items.push(g);
+  }
+
+  /* salon */
+  const car=new T.Group();scene.add(car);
+  const dark=0x20242a;
+  box(2,.35,.5,dark,0,.82,-.85,car);
+  Object.assign(box(1.9,.08,1.3,0xb8322c,0,.82,-1.75,car).material,{roughness:.25,metalness:.35});
+  box(2,.1,1.6,dark,0,1.85,.1,car);
+  for(const s of [-1,1]){
+    box(.09,1.1,.09,dark,s*.98,1.4,-.75,car).rotation.x=.4;
+    box(.12,.7,2,0xb8322c,s*1.02,.65,0,car);
+  }
+  box(.3,.08,.05,0x111111,0,1.68,-.7,car);
+  const tilt=new T.Group();tilt.position.set(-.38,.93,-.55);tilt.rotation.x=-.35;car.add(tilt);
+  const wheel=new T.Group();tilt.add(wheel);
+  wheel.add(new T.Mesh(new T.TorusGeometry(.2,.028,10,32),mat(0x0d0d0d)));
+  box(.39,.035,.03,0x333333,0,0,0,wheel);box(.035,.2,.03,0x333333,0,-.1,0,wheel);
+  const cv=document.createElement('canvas');cv.width=256;cv.height=128;
+  const cx=cv.getContext('2d'),tex=new T.CanvasTexture(cv);
+  const scr=new T.Mesh(new T.PlaneGeometry(.3,.15),new T.MeshBasicMaterial({map:tex}));
+  scr.position.set(0,1.02,-.59);scr.rotation.x=-.25;car.add(scr);
+
+  /* baş hərəkəti */
+  const eyes=[new T.PerspectiveCamera(80,1,.05,300),new T.PerspectiveCamera(80,1,.05,300)];
+  let ori=null,yaw0=null;
+  addEventListener('deviceorientation',e=>{if(e.alpha!==null)ori=e});
+  addEventListener('pointerdown',()=>yaw0=null);
+  const head=new T.Quaternion(),eu=new T.Euler(),q=new T.Quaternion(),
+    qx=new T.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2),Z=new T.Vector3(0,0,1),Y=new T.Vector3(0,1,0);
+  function look(){
+    if(!ori)return;
+    const d=Math.PI/180,o=(screen.orientation?screen.orientation.angle:window.orientation||0)*d;
+    eu.set(ori.beta*d,ori.alpha*d,-ori.gamma*d,'YXZ');
+    head.setFromEuler(eu).multiply(qx).multiply(q.setFromAxisAngle(Z,-o));
+    if(yaw0===null)yaw0=new T.Euler().setFromQuaternion(head,'YXZ').y;
+    head.premultiply(q.setFromAxisAngle(Y,-yaw0));
+  }
+
+  let speed=0,ang=0,px=2.5,last=performance.now();
+  R.setAnimationLoop(now=>{
+    const dt=Math.min(.05,(now-last)/1000);last=now;
+    speed+=(input.gas*9-input.brake*22-speed*.12-(input.gas?0:1))*dt;
+    speed=Math.max(0,Math.min(40,speed));
+    ang-=input.steer*Math.min(speed/10,1)*1.1*dt;
+    if(!input.steer)ang*=1-dt*.5;
+    ang=Math.max(-.7,Math.min(.7,ang));
+    px-=Math.sin(ang)*speed*dt;
+    if(Math.abs(px)>6){px=Math.sign(px)*6;speed*=1-dt*3}
+    for(const m of items){
+      m.position.z+=Math.cos(ang)*speed*dt;
+      if(m.position.z>20){m.position.z-=400;if(m.userData.redo)m.userData.redo()}
+    }
+    soil.map.offset.y=(soil.map.offset.y+Math.cos(ang)*speed*dt*120/600)%1;
+    asphalt.map.offset.y=(asphalt.map.offset.y+Math.cos(ang)*speed*dt*170/600)%1;
+    car.position.x=px;car.rotation.y=ang;
+    wheel.rotation.z=-input.steer*2;
+    cx.fillStyle='#071a1f';cx.fillRect(0,0,256,128);
+    cx.fillStyle='#7ff5d0';cx.textAlign='center';
+    cx.font='bold 70px system-ui';cx.fillText(Math.round(speed*3.6),128,82);
+    cx.font='20px system-ui';cx.fillText('km/saat',128,114);tex.needsUpdate=true;
+
+    look();
+    const w=innerWidth,h=innerHeight;
+    if(R.domElement.width!==Math.floor(w*R.getPixelRatio())||R.domElement.height!==Math.floor(h*R.getPixelRatio()))R.setSize(w,h);
+    R.setScissorTest(true);
+    eyes.forEach((c,i)=>{
+      c.aspect=w/2/h;c.updateProjectionMatrix();
+      c.position.set(-.38+(i?.032:-.032),1.3,.05).applyAxisAngle(Y,ang).add(car.position);
+      c.quaternion.setFromAxisAngle(Y,ang).multiply(head);
+      R.setViewport(i*w/2,0,w/2,h);R.setScissor(i*w/2,0,w/2,h);R.render(scene,c);
+    });
+  });
+}
+</script>
+</body>
+</html>
